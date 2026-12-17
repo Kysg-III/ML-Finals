@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Log in · DeskVision</title>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+<body class="auth">
+    <main class="auth-card">
+        <section class="auth-intro">
+            <div>
+                <h1>DeskVision</h1>
+                <p>Detect mice, keyboards and microphones in photos and live video.</p>
+            </div>
+            <div class="keys" aria-hidden="true">
+                <span class="k-mouse">Mouse</span><span class="k-keyboard">Keyboard</span><span class="k-microphone">Microphone</span>
+            </div>
+        </section>
+        <section class="auth-form">
+            <h2>Log in</h2>
+            <form id="loginForm">
+                <label for="email">Email</label>
+                <input type="email" id="email" autocomplete="email" required>
+
+                <label for="password">Password</label>
+                <input type="password" id="password" autocomplete="current-password" required>
+
+                <button type="submit">Log in</button>
+            </form>
+            <p class="muted">No account yet? <a href="register.html">Create one</a></p>
+        </section>
+    </main>
+
+    <script type="module">
+        import { supabase } from "./supabase.js";
+
+        const loginForm = document.getElementById("loginForm");
+
+        loginForm.addEventListener("submit", async function(event) {
+            event.preventDefault();
+
+            const email = document.getElementById("email").value;
+            const password = document.getElementById("password").value;
+
+            const { data, error } = await supabase.auth.signInWithPassword({
+                email: email,
+                password: password
+            });
+
+            if (error) {
+                alert(error.message);
+                return;
+            }
+
+            window.location.href = "dashboard.html";
+        });
+    </script>
+</body>
+</html>

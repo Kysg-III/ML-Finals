@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Overview · DeskVision</title>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div class="layout">
+    <aside class="sidebar" id="sidebar"></aside>
+
+    <main class="main">
+        <header class="topbar">
+            <div>
+                <h1>Overview</h1>
+                <p>Object detection workspace for three desk peripherals. Choose one model or run all three together.</p>
+            </div>
+            <a class="btn" href="detect.html">Start detecting</a>
+        </header>
+
+        <section class="briefs" aria-label="Detection classes">
+            <article class="brief k-mouse">
+                <div class="keycap" aria-hidden="true"></div>
+                <div><h2>Mouse</h2><p>Finds wired and wireless mice, from compact travel mice to full-size gaming mice. Boxes are drawn in orange.</p></div>
+                <a class="btn secondary" href="detect.html">Detect</a>
+            </article>
+            <article class="brief k-keyboard">
+                <div class="keycap" aria-hidden="true"></div>
+                <div><h2>Keyboard</h2><p>Finds full-size, compact and mechanical keyboards on a desk. Boxes are drawn in blue.</p></div>
+                <a class="btn secondary" href="detect.html">Detect</a>
+            </article>
+            <article class="brief k-microphone">
+                <div class="keycap" aria-hidden="true"></div>
+                <div><h2>Microphone</h2><p>Finds desktop, handheld and headset microphones. Boxes are drawn in amber.</p></div>
+                <a class="btn secondary" href="detect.html">Detect</a>
+            </article>
+        </section>
+    </main>
+</div>
+
+<script src="js/navigation.js"></script>
+</body>
+</html>

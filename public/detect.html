@@ -1,0 +1,1057 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Detect · DeskVision</title>
+    <link rel="stylesheet" href="css/style.css">
+    <script src="js/classes.js"></script>
+</head>
+<body>
+<div class="layout">
+<aside class="sidebar" id="sidebar"></aside>
+
+<main class="main">
+    <header class="topbar">
+        <div>
+            <h1>Detect</h1>
+            <p>Find mice, keyboards and microphones in a photo, a batch of photos, or a live camera feed.</p>
+        </div>
+    </header>
+
+    <div class="workspace">
+        <div class="stage-col">
+
+            <section class="section">
+                <div class="section-head">
+                    <h2>Single image</h2>
+                    <button type="button" id="downloadResultBtn" class="secondary">Download annotated image</button>
+                </div>
+                <label class="drop" for="imageUpload">
+                    <b>Choose an image</b>
+                    <span>JPG, PNG or WebP, up to 10 MB</span>
+                </label>
+                <input type="file" id="imageUpload" accept="image/*" class="sr">
+                <div id="previewContainer" class="stage" hidden>
+                    <img id="preview" alt="Uploaded image">
+                    <canvas id="detectionCanvas"></canvas>
+                </div>
+                <p id="uploadStatus" class="muted"></p>
+            </section>
+
+            <section class="section">
+                <div class="section-head">
+                    <h2>Live camera</h2>
+                    <div class="controls">
+                        <button id="cameraStart">Start camera</button>
+                        <button id="cameraStop" class="secondary">Stop camera</button>
+                    </div>
+                </div>
+                <div class="stage">
+                    <video id="camera" autoplay playsinline muted width="640"></video>
+                    <canvas id="cameraDetectionCanvas"></canvas>
+                </div>
+                <canvas id="cameraCanvas" hidden></canvas>
+                <p class="muted small">While the camera is on, a frame is sent to the server about once a second.</p>
+            </section>
+
+            <section class="section">
+                <h2>Batch of images</h2>
+                <label class="drop" for="multiUpload" style="margin-top:16px">
+                    <b>Choose several images</b>
+                    <span>Each image is detected and saved to your history</span>
+                </label>
+                <input type="file" id="multiUpload" accept="image/*" multiple class="sr">
+                <p id="multiStatus" class="muted"></p>
+                <div id="multiResults" class="batch"></div>
+            </section>
+
+        </div>
+
+        <aside class="side">
+            <section class="section">
+                <h2>Classes</h2>
+                <select id="modelSelect" class="wide" aria-label="Classes to detect" style="margin-top:12px">
+                    <option value="all">All classes</option>
+                    <option value="keyboard">Keyboard only</option>
+                    <option value="mouse">Mouse only</option>
+                    <option value="microphone">Microphone only</option>
+                </select>
+                <p id="modelStatus" class="muted small">Showing every class.</p>
+
+                <label for="confidence">Confidence threshold: <span id="confidenceValue">50%</span></label>
+                <input class="wide" id="confidence" type="range" min="0" max="100" value="50">
+            </section>
+
+            <section class="section">
+                <h2>Result</h2>
+                <div class="count"><strong id="objectCount">—</strong><span class="muted">objects found</span></div>
+                <ul class="legend">
+                    <li class="k-mouse" style="--c:var(--mouse)"><i></i>Mouse</li>
+                    <li class="k-keyboard" style="--c:var(--keyboard)"><i></i>Keyboard</li>
+                    <li class="k-microphone" style="--c:var(--microphone)"><i></i>Microphone</li>
+                </ul>
+            </section>
+        </aside>
+    </div>
+</main>
+</div>
+
+<script src="js/navigation.js"></script>
+
+<script type="module">
+// Import the Supabase client for user authentication and database interactions.
+import { supabase } from "./supabase.js";
+
+// Verify the authenticated user for Detection History.
+const { data: userData, error: userError } =
+    await supabase.auth.getUser();
+
+if (userError || !userData.user) {
+    window.location.replace("index.html");
+} else {
+    console.log("Detection History user:", userData.user.id);
+}
+
+// Save detection history to Supabase database and storage.
+async function saveDetectionHistory(file, result) {
+
+    // Get the authenticated user.
+    const { data: userData, error: userError } =
+        await supabase.auth.getUser();
+
+    if (userError || !userData.user) {
+        throw new Error("You must be logged in to save detection history.");
+    }
+
+    const userId = userData.user.id;
+
+    // Generate a unique image filename.
+    const imageId = crypto.randomUUID();
+    const fileExtension = file.name.split(".").pop().toLowerCase();
+    const imagePath = `${userId}/${imageId}.${fileExtension}`;
+
+    // Upload the original image.
+    const { error: uploadError } = await supabase.storage
+        .from("detection-images")
+        .upload(imagePath, file, {
+            contentType: file.type,
+            upsert: false
+        });
+
+    if (uploadError) {
+        throw new Error("Image upload failed: " + uploadError.message);
+    }
+
+    // Count each detected class.
+    const classCounts = Object.fromEntries(CLASSES.map(c => [c.name, 0]));
+
+    result.detections.forEach(detection => {
+        const className = classNames[detection.classId];
+
+        if (className && classCounts[className] !== undefined) {
+            classCounts[className]++;
+        }
+    });
+
+    // Save the detection record.
+    const { data, error: databaseError } = await supabase
+        .from("detection_history")
+        .insert({
+            user_id: userId,
+            original_filename: file.name,
+            image_path: imagePath,
+            model_name: modelSelect.value,
+            confidence_threshold: Number(confidenceSlider.value),
+            object_count: result.objectCount,
+            class_counts: classCounts,
+            detections: result.detections,
+            image_width: result.imageWidth,
+            image_height: result.imageHeight,
+            inference_time_ms: result.inferenceTimeMs
+        })
+        .select()
+        .single();
+
+    if (databaseError) {
+        // Avoid leaving an orphaned image if saving the record fails.
+        await supabase.storage
+            .from("detection-images")
+            .remove([imagePath]);
+
+        throw new Error("History saving failed: " + databaseError.message);
+    }
+
+    console.log("Detection history saved:", data);
+
+    return data;
+}
+
+
+// SUPABASE ENDS HERE
+const upload = document.getElementById("imageUpload");
+const multiUpload = document.getElementById("multiUpload");
+const multiResults = document.getElementById("multiResults");
+const multiStatus = document.getElementById("multiStatus");
+const preview = document.getElementById("preview");
+const previewContainer = document.getElementById("previewContainer");
+const canvas = document.getElementById("detectionCanvas");
+const ctx = canvas.getContext("2d");
+
+const modelSelect = document.getElementById("modelSelect");
+const modelStatus = document.getElementById("modelStatus");
+const confidenceSlider = document.getElementById("confidence");
+
+// Available ONNX Models
+const modelRegistry = Object.fromEntries(CLASSES.map(c => [c.key, c.model]));
+
+function getSelectedModelPaths() {
+    const selectedModel = modelSelect.value;
+
+    if (selectedModel === "all") {
+        return Object.values(modelRegistry);
+    }
+
+    return modelRegistry[selectedModel] ? [modelRegistry[selectedModel]] : [];
+}
+
+const uploadStatus = document.getElementById("uploadStatus");
+const objectCount = document.getElementById("objectCount");
+const confidenceValue = document.getElementById("confidenceValue");
+
+// YOLO class mapping.
+const classNames = Object.fromEntries(CLASSES.map(c => [c.id, c.name]));
+const classById = Object.fromEntries(CLASSES.map(c => [c.id, c]));
+
+// Update confidence display.
+confidenceSlider.oninput = () => {
+    confidenceValue.textContent = confidenceSlider.value + "%";
+};
+
+// Model Selection
+modelSelect.addEventListener("change", () => {
+    const selectedModel = modelSelect.value;
+
+    if (selectedModel === "all") {
+        modelStatus.textContent = "Showing every class.";
+    } else {
+        const picked = CLASSES.find(c => c.key === selectedModel);
+        modelStatus.textContent =
+            "Showing only " + (picked ? picked.name.toLowerCase() : selectedModel) + " detections.";
+    }
+
+    console.log("Selected model:", selectedModel);
+
+    console.log("Selected model paths:", getSelectedModelPaths());
+});
+
+
+// Validate the uploaded image file.
+function validateImageFile(file, statusElement) {
+    const allowedTypes = [
+        "image/jpeg",
+        "image/png",
+        "image/webp"
+    ];
+
+    const maxFileSize = 10 * 1024 * 1024; // 10 MB
+
+    if (!file) {
+        statusElement.textContent = "Error: Please select an image.";
+        return false;
+    }
+
+    if (!allowedTypes.includes(file.type)) {
+        statusElement.textContent =
+            `Error: ${file.name} is not a supported image. Use JPG, PNG, or WebP.`;
+        return false;
+    }
+
+    if (file.size > maxFileSize) {
+        statusElement.textContent =
+            `Error: ${file.name} exceeds the 10 MB limit.`;
+        return false;
+    }
+
+    return true;
+}
+
+// SINGLE IMAGE UPLOAD
+upload.addEventListener("change", async () => {
+    const file = upload.files[0];
+
+    if (!file) return;
+
+    // Validate before detection.
+    if (!validateImageFile(file, uploadStatus)) {
+        upload.value = "";
+        previewContainer.hidden = true;
+        preview.removeAttribute("src");
+        return;
+    }
+
+    const selectedModel = modelSelect.value;
+
+    if (!selectedModel) {
+        uploadStatus.textContent = "Please select a model first.";
+        return;
+    }
+
+    uploadStatus.textContent = "Loading image...";
+
+    // Display uploaded image.
+    preview.src = URL.createObjectURL(file);
+    previewContainer.hidden = false;
+
+    preview.onload = async () => {
+        uploadStatus.textContent = "Running detection...";
+        await detectImage(file);
+    };
+});
+
+
+// MULTIPLE IMAGE UPLOAD
+multiUpload.addEventListener("change", async () => {
+    const files = Array.from(multiUpload.files);
+
+    if (files.length === 0) return;
+
+    // Separate valid and invalid files.
+    const validFiles = [];
+    const invalidFiles = [];
+
+    files.forEach(file => {
+        if (validateImageFile(file, multiStatus)) {
+            validFiles.push(file);
+        } else {
+            invalidFiles.push(file.name);
+        }
+    });
+
+    multiResults.innerHTML = "";
+
+    if (validFiles.length === 0) {
+        multiStatus.textContent =
+            "Error: No valid images were selected.";
+        return;
+    }
+
+    let statusMessage =
+        `${validFiles.length} valid image(s) selected.`;
+
+    if (invalidFiles.length > 0) {
+        statusMessage +=
+            ` Rejected ${invalidFiles.length} invalid file(s): ${invalidFiles.join(", ")}`;
+    }
+
+    multiStatus.textContent = statusMessage;
+
+    await processMultipleImages(validFiles);
+});
+
+async function detectImage(file) {
+    try {
+        uploadStatus.textContent = "Running detection...";
+        objectCount.textContent = "—";
+
+        // Prepare request.
+        const formData = new FormData();
+
+        formData.append("image", file);
+        formData.append("model", modelSelect.value);
+        formData.append("confidence", confidenceSlider.value);
+
+        // Send image to Node.js backend.
+        // const response = await fetch("http://localhost:3000/api/detect", {
+        //     method: "POST",
+        //     body: formData
+        // });
+
+        const response = await fetch("/api/detect", {
+            method: "POST",
+            body: formData
+        });
+
+        const result = await response.json();
+
+        if (!response.ok) {
+            throw new Error(result.error || "Detection failed.");
+        }
+
+        console.log("Detection results:", result);
+
+        // Update object count.
+        objectCount.textContent = result.objectCount;
+
+        // Draw bounding boxes.
+        drawDetections(result.detections);
+
+        // Update status.
+        uploadStatus.textContent =
+            `Detection complete! ${result.objectCount} object(s) detected.`;
+
+        if (!response.ok) {
+            throw new Error(result.details || result.error || "Detection failed");
+        }
+
+        console.log("DETECTION RESULT:", result);
+
+        // Update object count.
+        objectCount.textContent = result.objectCount;
+
+        // Draw detections.
+        drawDetections(result.detections);
+
+        uploadStatus.textContent =
+            "Detection completed: " + file.name;
+
+        // Save this detection run to Supabase History.
+        try {
+
+            await saveDetectionHistory(file, result);
+
+            uploadStatus.textContent += " | History saved successfully.";
+
+        } catch (historyError) {
+
+            console.error("History saving error:", historyError);
+
+            uploadStatus.textContent +=
+                " | Detection succeeded, but history could not be saved.";
+
+        }
+
+    } catch (error) {
+        console.error("Detection error:", error);
+        uploadStatus.textContent = "Error: " + error.message;
+    }
+}
+
+async function detectMultipleImage(file) {
+
+    const formData = new FormData();
+
+    formData.append("image", file);
+    formData.append("model", modelSelect.value);
+    formData.append("confidence", confidenceSlider.value);
+
+    const response = await fetch("/api/detect", {
+        method: "POST",
+        body: formData
+    });
+
+    const result = await response.json();
+
+    if (!response.ok) {
+        throw new Error(result.error || "Detection failed.");
+    }
+
+    return result;
+}
+
+async function displayMultipleImageResult(file, result) {
+
+    // Create the result card.
+    const card = document.createElement("div");
+    card.className = "section";
+
+    // Image filename.
+    const title = document.createElement("h3");
+    title.textContent = file.name;
+
+    // Image container.
+    const imageContainer = document.createElement("div");
+
+    imageContainer.style.position = "relative";
+    imageContainer.style.display = "inline-block";
+    imageContainer.style.maxWidth = "100%";
+
+    // Image preview.
+    const image = document.createElement("img");
+
+    image.src = URL.createObjectURL(file);
+    image.alt = file.name;
+    image.style.display = "block";
+    image.style.maxWidth = "100%";
+
+    // Individual detection canvas.
+    const resultCanvas = document.createElement("canvas");
+
+    resultCanvas.style.position = "absolute";
+    resultCanvas.style.top = "0";
+    resultCanvas.style.left = "0";
+    resultCanvas.style.width = "100%";
+    resultCanvas.style.height = "100%";
+    resultCanvas.style.pointerEvents = "none";
+
+    // Wait until the image is loaded.
+    await image.decode();
+
+    // Match canvas dimensions to the original image.
+    resultCanvas.width = image.naturalWidth;
+    resultCanvas.height = image.naturalHeight;
+
+    imageContainer.appendChild(image);
+    imageContainer.appendChild(resultCanvas);
+
+    // Detection summary.
+    const summary = document.createElement("p");
+    summary.className = "muted";
+
+    if (result.objectCount === 0) {
+
+        summary.textContent = "No objects detected in this image.";
+
+    } else {
+
+        summary.textContent =
+            `${result.objectCount} object(s) detected.`;
+
+    }
+
+    // Download button.
+    const downloadButton = document.createElement("button");
+
+    downloadButton.type = "button";
+    downloadButton.textContent = "Download Annotated Image";
+
+    downloadButton.addEventListener("click", () => {
+
+        // Create a separate export canvas.
+        const exportCanvas = document.createElement("canvas");
+
+        const exportContext = exportCanvas.getContext("2d");
+
+        // Use original image dimensions.
+        exportCanvas.width = image.naturalWidth;
+        exportCanvas.height = image.naturalHeight;
+
+        // Draw original image.
+        exportContext.drawImage(
+            image,
+            0,
+            0,
+            exportCanvas.width,
+            exportCanvas.height
+        );
+
+        // Draw bounding boxes and labels.
+        exportContext.drawImage(
+            resultCanvas,
+            0,
+            0
+        );
+
+        // Generate downloadable PNG.
+        exportCanvas.toBlob((blob) => {
+
+            if (!blob) {
+                alert("Failed to generate the annotated image.");
+                return;
+            }
+
+            const downloadUrl = URL.createObjectURL(blob);
+
+            const link = document.createElement("a");
+
+            link.href = downloadUrl;
+            link.download =
+                `DeskVision_${file.name.replace(/\.[^/.]+$/, "")}_Result.png`;
+
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+
+            URL.revokeObjectURL(downloadUrl);
+
+        }, "image/png");
+
+    });
+
+    // Assemble the result card.
+    card.appendChild(title);
+    card.appendChild(imageContainer);
+    card.appendChild(summary);
+    card.appendChild(downloadButton);
+
+    multiResults.appendChild(card);
+
+    // Draw bounding boxes.
+    drawMultipleDetections(
+        resultCanvas,
+        result.detections
+    );
+}
+
+async function processMultipleImages(files) {
+
+    multiResults.innerHTML = "";
+
+    let completed = 0;
+
+    for (const file of files) {
+
+        multiStatus.textContent =
+            `Processing ${completed + 1} of ${files.length}: ${file.name}`;
+
+        try {
+
+            const result = await detectMultipleImage(file);
+
+            console.log("Image result:", file.name, result);
+
+            
+        // Generate an individual result card.
+        await displayMultipleImageResult(file, result);
+
+        // Save this image's detection history.
+        try {
+            await saveDetectionHistory(file, result);
+            console.log("Batch history saved:", file.name);
+        } catch (historyError) {
+            console.error(
+                "History saving failed for:",
+                file.name,
+                historyError
+            );
+        }
+
+        completed++;
+
+        } catch (error) {
+
+            console.error(
+                `Detection failed for ${file.name}:`,
+                error
+            );
+
+            completed++;
+
+        }
+
+    }
+
+    multiStatus.textContent =
+        `Batch completed: ${completed} of ${files.length} image(s) processed.`;
+}
+
+// Draw bounding boxes and labels on the canvas.
+function drawDetections(detections) {
+    const imageWidth = preview.naturalWidth;
+    const imageHeight = preview.naturalHeight;
+
+    // Match canvas coordinates to original image dimensions.
+    canvas.width = imageWidth;
+    canvas.height = imageHeight;
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    const lineWidth = Math.max(2, imageWidth / 320);
+    const fontSize = Math.max(14, imageWidth / 35);
+
+    detections.forEach(detection => {
+        const {
+            classId,
+            confidence,
+            x1,
+            y1,
+            x2,
+            y2
+        } = detection;
+
+        const className = classNames[classId] || "Unknown";
+        const color = classById[classId]?.color || "#888888";
+        const ink = classById[classId]?.ink || "#ffffff";
+
+        // Draw bounding box.
+        ctx.strokeStyle = color;
+        ctx.lineWidth = lineWidth;
+
+        ctx.strokeRect(
+            x1,
+            y1,
+            x2 - x1,
+            y2 - y1
+        );
+
+        // Draw label background.
+        const label = `${className} ${(confidence * 100).toFixed(1)}%`;
+
+        ctx.font = `bold ${fontSize}px Arial`;
+
+        const textWidth = ctx.measureText(label).width;
+        const labelHeight = fontSize * 1.5;
+
+        ctx.fillStyle = color;
+
+        ctx.fillRect(
+            x1,
+            Math.max(0, y1 - labelHeight),
+            textWidth + 10,
+            labelHeight
+        );
+
+        // Draw label text.
+        ctx.fillStyle = ink;
+
+        ctx.fillText(
+            label,
+            x1 + 5,
+            Math.max(fontSize, y1 - labelHeight / 2 + fontSize / 3)
+        );
+    });
+}
+
+// Download the annotated image with bounding boxes and labels.
+const downloadResultBtn = document.getElementById("downloadResultBtn");
+
+downloadResultBtn.addEventListener("click", () => {
+
+    // Make sure an image has been loaded.
+    if (!preview.complete || !preview.naturalWidth) {
+        alert("Please upload an image first.");
+        return;
+    }
+
+    // Create a separate canvas for the downloadable image.
+    const exportCanvas = document.createElement("canvas");
+
+    const exportContext = exportCanvas.getContext("2d");
+
+    // Use the original image dimensions.
+    exportCanvas.width = preview.naturalWidth;
+    exportCanvas.height = preview.naturalHeight;
+
+    // Draw the original image first.
+    exportContext.drawImage(
+        preview,
+        0,
+        0,
+        exportCanvas.width,
+        exportCanvas.height
+    );
+
+    // Draw the bounding boxes and labels on top.
+    exportContext.drawImage(
+        canvas,
+        0,
+        0
+    );
+
+    // Convert the combined image into a downloadable PNG.
+    exportCanvas.toBlob((blob) => {
+
+        if (!blob) {
+            alert("Failed to generate the annotated image.");
+            return;
+        }
+
+        const downloadUrl = URL.createObjectURL(blob);
+
+        const link = document.createElement("a");
+
+        link.href = downloadUrl;
+        link.download = "DeskVision_Detection_Result.png";
+
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+
+        URL.revokeObjectURL(downloadUrl);
+
+    }, "image/png");
+
+});
+
+// Draw bounding boxes and labels for multiple detections on a given canvas.
+function drawMultipleDetections(canvas, detections) {
+
+    const ctx = canvas.getContext("2d");
+
+    const imageWidth = canvas.width;
+    const imageHeight = canvas.height;
+
+    ctx.clearRect(0, 0, imageWidth, imageHeight);
+
+    const lineWidth = Math.max(2, imageWidth / 320);
+    const fontSize = Math.max(14, imageWidth / 35);
+
+    detections.forEach(detection => {
+
+        const {
+            classId,
+            confidence,
+            x1,
+            y1,
+            x2,
+            y2
+        } = detection;
+
+        const className = classNames[classId] || "Unknown";
+        const color = classById[classId]?.color || "#888888";
+        const ink = classById[classId]?.ink || "#ffffff";
+
+        // Draw bounding box.
+        ctx.strokeStyle = color;
+        ctx.lineWidth = lineWidth;
+
+        ctx.strokeRect(
+            x1,
+            y1,
+            x2 - x1,
+            y2 - y1
+        );
+
+        // Prepare label.
+        const label =
+            `${className} ${(confidence * 100).toFixed(1)}%`;
+
+        ctx.font = `bold ${fontSize}px Arial`;
+
+        const textWidth = ctx.measureText(label).width;
+        const labelHeight = fontSize * 1.5;
+
+        // Draw label background.
+        ctx.fillStyle = color;
+
+        ctx.fillRect(
+            x1,
+            Math.max(0, y1 - labelHeight),
+            textWidth + 10,
+            labelHeight
+        );
+
+        // Draw label text.
+        ctx.fillStyle = ink;
+
+        ctx.fillText(
+            label,
+            x1 + 5,
+            Math.max(fontSize, y1 - labelHeight / 2 + fontSize / 3)
+        );
+
+    });
+}
+
+function drawCameraDetections(detections) {
+
+    const videoWidth = camera.videoWidth;
+    const videoHeight = camera.videoHeight;
+
+    // Match canvas dimensions to the camera resolution.
+    cameraDetectionCanvas.width = videoWidth;
+    cameraDetectionCanvas.height = videoHeight;
+
+    cameraDetectionContext.clearRect(
+        0,
+        0,
+        videoWidth,
+        videoHeight
+    );
+
+    const lineWidth = Math.max(2, videoWidth / 320);
+    const fontSize = Math.max(14, videoWidth / 35);
+
+    detections.forEach(detection => {
+
+        const {
+            classId,
+            confidence,
+            x1,
+            y1,
+            x2,
+            y2
+        } = detection;
+
+        const className = classNames[classId] || "Unknown";
+        const color = classById[classId]?.color || "#888888";
+        const ink = classById[classId]?.ink || "#ffffff";
+
+        // Draw bounding box.
+        cameraDetectionContext.strokeStyle = color;
+        cameraDetectionContext.lineWidth = lineWidth;
+
+        cameraDetectionContext.strokeRect(
+            x1,
+            y1,
+            x2 - x1,
+            y2 - y1
+        );
+
+        // Prepare label.
+        const label =
+            `${className} ${(confidence * 100).toFixed(1)}%`;
+
+        cameraDetectionContext.font = `bold ${fontSize}px Arial`;
+
+        const textWidth =
+            cameraDetectionContext.measureText(label).width;
+
+        const labelHeight = fontSize * 1.5;
+
+        // Draw label background.
+        cameraDetectionContext.fillStyle = color;
+
+        cameraDetectionContext.fillRect(
+            x1,
+            Math.max(0, y1 - labelHeight),
+            textWidth + 10,
+            labelHeight
+        );
+
+        // Draw label text.
+        cameraDetectionContext.fillStyle = ink;
+
+        cameraDetectionContext.fillText(
+            label,
+            x1 + 5,
+            Math.max(fontSize, y1 - labelHeight / 2 + fontSize / 3)
+        );
+
+    });
+}
+
+// Camera controls
+    const camera = document.getElementById("camera");
+    
+    const cameraDetectionCanvas =
+    document.getElementById("cameraDetectionCanvas");
+
+    const cameraDetectionContext =
+        cameraDetectionCanvas.getContext("2d");
+
+    const cameraCanvas = document.getElementById("cameraCanvas");
+    const cameraContext = cameraCanvas.getContext("2d");
+
+    function captureCameraFrame() {
+        if (!camera.videoWidth || !camera.videoHeight) {
+            return null;
+        }
+
+        cameraCanvas.width = camera.videoWidth;
+        cameraCanvas.height = camera.videoHeight;
+
+        cameraContext.drawImage(
+            camera,
+            0,
+            0,
+            cameraCanvas.width,
+            cameraCanvas.height
+        );
+
+        return cameraCanvas.toDataURL("image/jpeg", 0.85);
+    }
+
+    async function detectCameraFrame() {
+        try {
+            const capturedFrame = captureCameraFrame();
+
+            if (!capturedFrame) {
+                console.log("Camera is not ready.");
+                return;
+            }
+
+            // Convert captured JPEG data into a Blob.
+            const imageBlob = await fetch(capturedFrame).then(
+                response => response.blob()
+            );
+
+            // Prepare the backend request.
+            const formData = new FormData();
+
+            formData.append("image", imageBlob, "camera-frame.jpg");
+            formData.append("model", modelSelect.value);
+            formData.append("confidence", confidenceSlider.value);
+
+            console.log("Sending camera frame for detection...");
+
+            const response = await fetch("/api/detect", {
+                method: "POST",
+                body: formData
+            });
+
+            const result = await response.json();
+
+            if (!response.ok) {
+                throw new Error(result.error || "Detection failed.");
+            }
+
+            console.log("Camera detection result:", result);
+            console.log("Detected objects:", result.objectCount);
+
+            drawCameraDetections(result.detections);
+
+            objectCount.textContent = result.objectCount;
+
+        } catch (error) {
+            console.error("Camera detection error:", error);
+        }
+    }
+
+    async function cameraDetectionLoop() {
+
+        while (detectionRunning) {
+
+            // Perform detection and wait for the result.
+            await detectCameraFrame();
+
+            // Check whether the camera was stopped.
+            if (!detectionRunning) {
+                break;
+            }
+
+            // Wait one second before detecting again.
+            await new Promise(resolve => setTimeout(resolve, 1000));
+        }
+
+    }
+
+    let stream = null;
+    let detectionRunning = false;
+
+    document.getElementById("cameraStart").onclick = async () => {
+        try {
+            stream = await navigator.mediaDevices.getUserMedia({
+                video: {
+                    width: { ideal: 640 },
+                    height: { ideal: 480 }
+                },
+                audio: false
+            });
+
+            camera.srcObject = stream;
+
+            await camera.play();
+
+            // Start automatic camera detection.
+            if (!detectionRunning) {
+                detectionRunning = true;
+                cameraDetectionLoop();
+            }
+
+            console.log("Camera started successfully.");
+
+        } catch (error) {
+            console.error("Camera error:", error);
+            alert("Could not start camera: " + error.message);
+        }
+    };
+
+    document.getElementById("cameraStop").onclick = () => {
+         // Stop automatic detection.
+        detectionRunning = false;
+
+        if (stream) {
+            stream.getTracks().forEach(track => track.stop());
+            stream = null;
+        }
+
+        camera.srcObject = null;
+
+        console.log("Camera stopped.");
+    };
+
+    document.getElementById("camera").srcObject = null;
+</script>
+</body>
+</html>

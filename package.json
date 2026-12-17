@@ -1,0 +1,28 @@
+{
+  "name": "mlvercelwebsite",
+  "version": "1.0.0",
+  "description": "",
+  "main": "supabase.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/KakagawaAag/mlvercelwebsite.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/KakagawaAag/mlvercelwebsite/issues"
+  },
+  "homepage": "https://github.com/KakagawaAag/mlvercelwebsite#readme",
+  "dependencies": {
+    "@supabase/supabase-js": "^2.120.1",
+    "express": "^5.3.0",
+    "multer": "^2.5.0",
+    "onnxruntime-node": "^1.31.1",
+    "sharp": "^0.35.6"
+  }
+}
